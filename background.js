@@ -1,6 +1,8 @@
 // Service worker: View Manager/Formatter, and second-stage recycle bin (must run here so
 // tabs.onUpdated survives after the popup closes).
 
+import { currentWebAbsoluteUrl } from "./lib/currentWebUrl.mjs";
+
 const RB_WAIT_SESSION_KEY = "__SPO_TOOLKIT_RB_WAIT__";
 const ADMIN_WAIT_SESSION_KEY = "__SPO_TOOLKIT_ADMIN_WAIT__";
 /** Long-lived port from popup/content keeps the service worker alive for the async RecycleBin → AdminRecycleBin handoff. */
@@ -103,12 +105,20 @@ function startSecondStageRecycleBinLikePopup(tabId, keepalivePort) {
       return;
     }
 
+    let firstBase = siteBase;
     chrome.tabs.sendMessage(tabId, { action: "getPageContext" }, (pc) => {
       void chrome.runtime.lastError;
       let fromPage = "";
-      if (pc && pc.ok && (pc.siteAbsoluteUrl || "").trim()) {
-        fromPage = normalizeTrailingSlashRb(pc.siteAbsoluteUrl.trim());
+      let currentWeb = "";
+      if (pc && pc.ok) {
+        if ((pc.siteAbsoluteUrl || "").trim()) {
+          fromPage = normalizeTrailingSlashRb(pc.siteAbsoluteUrl.trim());
+        }
+        if ((pc.webAbsoluteUrl || "").trim()) {
+          currentWeb = pc.webAbsoluteUrl.trim();
+        }
       }
+      firstBase = currentWebAbsoluteUrl(currentWeb, siteBase);
       if (fromPage) {
         finish(fromPage);
         return;
@@ -135,7 +145,7 @@ function startSecondStageRecycleBinLikePopup(tabId, keepalivePort) {
 
     function finish(siteCollRoot) {
       const secondUrl = secondStageRecycleBinUrlRb(siteCollRoot);
-      const firstUrl = normalizeTrailingSlashRb(siteBase) + "/_layouts/15/RecycleBin.aspx";
+      const firstUrl = normalizeTrailingSlashRb(firstBase) + "/_layouts/15/RecycleBin.aspx";
       if (!secondUrl || !firstUrl) {
         bail();
         return;
