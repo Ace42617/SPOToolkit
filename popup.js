@@ -6,6 +6,7 @@ import {
 } from "./lib/popupUi.mjs";
 import { mountColumnCreator } from "./lib/columnCreatorPanel.mjs";
 import { secondStageRecycleBinUrl, normalizeTrailingSlash } from "./lib/recycleBinUrls.mjs";
+import { currentWebAbsoluteUrl } from "./lib/currentWebUrl.mjs";
 
 const btnExport = document.getElementById("btnExport");
 const btnChooseColumns = document.getElementById("btnChooseColumns");
@@ -247,7 +248,20 @@ async function prepareSiteContentsTab() {
       return;
     }
     const ctx = parseContextFromUrl(t.url);
-    const siteBase = (ctx.webAbsoluteUrl || "").replace(/\/$/, "") || new URL(t.url).origin;
+    const parsedBase = (ctx.webAbsoluteUrl || "").replace(/\/$/, "") || new URL(t.url).origin;
+    let pageWeb = "";
+    if (t.id != null) {
+      try {
+        const pc = await new Promise((resolve) => {
+          chrome.tabs.sendMessage(t.id, { action: "getPageContext" }, (res) => {
+            if (chrome.runtime.lastError || !res || !res.ok) resolve(null);
+            else resolve(res);
+          });
+        });
+        pageWeb = pc && pc.webAbsoluteUrl ? pc.webAbsoluteUrl : "";
+      } catch (_) {}
+    }
+    const siteBase = currentWebAbsoluteUrl(pageWeb, parsedBase);
     if (classic) {
       classic.href = siteBase + "/_layouts/15/viewlsts.aspx";
       classic.style.pointerEvents = "";
@@ -374,6 +388,7 @@ async function refreshUniversalSearchIndex() {
           pageCtx = null;
         }
       }
+      siteBase = currentWebAbsoluteUrl(pageCtx && pageCtx.webAbsoluteUrl, siteBase);
     }
   } catch (_) {}
   let isListPageForSearch = false;
@@ -1439,7 +1454,20 @@ async function renderQuickLinks() {
   hint.style.display = "none";
   content.style.display = "block";
   const ctx = parseContextFromUrl(tab.url);
-  const siteBase = (ctx.webAbsoluteUrl || "").replace(/\/$/, "") || new URL(tab.url).origin;
+  const parsedBase = (ctx.webAbsoluteUrl || "").replace(/\/$/, "") || new URL(tab.url).origin;
+  let pageWeb = "";
+  if (tab.id != null) {
+    try {
+      const pc = await new Promise((resolve) => {
+        chrome.tabs.sendMessage(tab.id, { action: "getPageContext" }, (res) => {
+          if (chrome.runtime.lastError || !res || !res.ok) resolve(null);
+          else resolve(res);
+        });
+      });
+      pageWeb = pc && pc.webAbsoluteUrl ? pc.webAbsoluteUrl : "";
+    } catch (_) {}
+  }
+  const siteBase = currentWebAbsoluteUrl(pageWeb, parsedBase);
   const host = new URL(tab.url).host;
   const adminHost = host.replace(".sharepoint.com", "-admin.sharepoint.com");
   const siteId = await getCurrentSiteIdFromPage(tab.id, siteBase);

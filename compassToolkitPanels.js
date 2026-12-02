@@ -915,7 +915,7 @@
     const hostPart = new URL(tabUrl).host;
     const adminHost = hostPart.replace(".sharepoint.com", "-admin.sharepoint.com");
     const ctx = parseContextFromUrl(tabUrl);
-    const siteBase = (ctx.webAbsoluteUrl || "").replace(/\/$/, "") || siteUrl;
+    let siteBase = (ctx.webAbsoluteUrl || "").replace(/\/$/, "") || siteUrl;
 
     let siteId = "";
     let siteCollRoot = "";
@@ -925,6 +925,20 @@
         const d = full.data;
         siteId = normalizeGuidString(d.siteId || d.siteID || d.SiteId || d.SiteID || "");
         siteCollRoot = normalizeTrailingSlash(d.siteAbsoluteUrl || "");
+        const webFromPage = String(d.webAbsoluteUrl || "").replace(/\/$/, "");
+        if (webFromPage) {
+          try {
+            const pageUrl = new URL(webFromPage);
+            const baseUrl = new URL(siteBase);
+            if (
+              (pageUrl.protocol === "https:" || pageUrl.protocol === "http:") &&
+              pageUrl.protocol === baseUrl.protocol &&
+              pageUrl.host === baseUrl.host
+            ) {
+              siteBase = webFromPage;
+            }
+          } catch (_) {}
+        }
       }
     } catch (_) {}
     if (!siteId) {
