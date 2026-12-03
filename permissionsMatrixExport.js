@@ -178,7 +178,18 @@
     for (var i = 0; i < str.length; i++) {
       var code = str.charCodeAt(i);
       if (code === 9 || code === 10 || code === 13) { out += str.charAt(i); continue; }
-      if (code < 32 || code === 65535 || (code >= 0xD800 && code <= 0xDFFF) || code === 0xFFFE || code === 0xFFFF) continue;
+      // Emoji and other non-BMP characters are surrogate pairs. Dropping both
+      // halves deletes them from paths and names written into the workbook.
+      if (code >= 0xD800 && code <= 0xDBFF) {
+        var next = str.charCodeAt(i + 1);
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          out += str.charAt(i) + str.charAt(i + 1);
+          i++;
+        }
+        continue;
+      }
+      if (code >= 0xDC00 && code <= 0xDFFF) continue;
+      if (code < 32 || code === 0xFFFE || code === 0xFFFF) continue;
       out += str.charAt(i);
     }
     return out;
