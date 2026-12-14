@@ -168,9 +168,11 @@ function Get-ParentServerRelativePath {
     param([string] $Path)
 
     $p = (Normalize-ServerRelativePath $Path).TrimEnd('/')
-    if ([string]::IsNullOrWhiteSpace($p)) { return '' }
+    if ([string]::IsNullOrWhiteSpace($p) -or $p -eq '/') { return '' }
     $idx = $p.LastIndexOf('/')
-    if ($idx -le 0) { return $p }
+    # A single segment ("/sites", "/Shared Documents") has no parent. Returning
+    # the same path makes the FileRef walk below spin on that segment.
+    if ($idx -le 0) { return '' }
     return $p.Substring(0, $idx)
 }
 
@@ -307,7 +309,9 @@ function Get-ListItemContextFromPath-ByFileRef {
         catch {
             Write-Verbose "List/item lookup failed at '$current': $_"
         }
-        $current = Get-ParentServerRelativePath $current
+        $parent = Get-ParentServerRelativePath $current
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $current) { break }
+        $current = $parent
     }
     throw "Could not resolve list item by FileRef for '$path'."
 }
