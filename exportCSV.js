@@ -171,7 +171,8 @@
       if (names.indexOf("FileDirRef") < 0 && validSet["FileDirRef"]) names.push("FileDirRef");
       names = filterFieldsToList(names, validSet);
     }
-    names = filterLookupFieldsForRest(names, valid.lookupSet);
+    // Keep person/lookup columns. REST needs $expand + Field/Title; dropping them
+    // silently omitted Author, Editor, and selected lookup values from list exports.
     return { names: names, valid: valid };
   }
 
@@ -1331,19 +1332,62 @@
     return { ok: true, names: names, lookupSet: lookupSet };
   }
 
-  function filterLookupFieldsForRest(fieldNames, lookupSet) {
-    if (!lookupSet) return fieldNames;
-    return fieldNames.filter(function (n) { return !lookupSet[n]; });
+  function restInternalNameFromMissing(missing) {
+    var raw = String(missing || "").trim();
+    if (!raw) return "";
+    var slash = raw.indexOf("/");
+    return slash >= 0 ? raw.slice(0, slash) : raw;
+  }
+
+  function buildRestSelectExpand(fieldNames, lookupSet) {
+    var select = [];
+    var expand = [];
+    var seenSelect = {};
+    var seenExpand = {};
+    for (var i = 0; i < (fieldNames || []).length; i++) {
+      var name = String(fieldNames[i] || "").trim();
+      if (!name) continue;
+      if (lookupSet && lookupSet[name]) {
+        var projected = name + "/Title";
+        if (!seenSelect[projected]) {
+          seenSelect[projected] = true;
+          select.push(projected);
+        }
+        if (!seenExpand[name]) {
+          seenExpand[name] = true;
+          expand.push(name);
+        }
+      } else if (!seenSelect[name]) {
+        seenSelect[name] = true;
+        select.push(name);
+      }
+    }
+    return { select: select, expand: expand };
+  }
+
+  function appendRestSelectExpand(url, fieldNames, lookupSet) {
+    var built = buildRestSelectExpand(fieldNames, lookupSet);
+    url += (url.indexOf("?") >= 0 ? "&" : "?") + "$select=" + encodeURIComponent(built.select.join(","));
+    if (built.expand.length) url += "&$expand=" + encodeURIComponent(built.expand.join(","));
+    return url;
   }
 
   function flattenRestValue(val) {
     if (val == null || val === undefined) return "";
     if (typeof val === "object") {
       if (val.LookupValue != null) return String(val.LookupValue);
+      if (val.Title != null) return String(val.Title);
+      if (val.Name != null) return String(val.Name);
       if (Array.isArray(val)) {
         return val.map(function (v) {
-          return (v && v.LookupValue != null) ? String(v.LookupValue) : String(v);
-        }).join(";#");
+          if (v == null) return "";
+          if (typeof v === "object") {
+            if (v.LookupValue != null) return String(v.LookupValue);
+            if (v.Title != null) return String(v.Title);
+            if (v.Name != null) return String(v.Name);
+          }
+          return String(v);
+        }).filter(function (s) { return !!s; }).join(", ");
       }
       return JSON.stringify(val);
     }
@@ -1880,16 +1924,18 @@
         reportDone(false, fr.error || "Failed to get list fields");
         return;
       }
-      preferred = ["ID"].concat(fr.fields || []);
+      preferred = mergeRequiredFields(["ID"].concat(fr.fields || []));
     }
     var built = await buildRestFieldNames(preferred);
     var fieldNames = built.names;
     var valid = built.valid;
+    var lookupSet = valid.ok && valid.lookupSet ? valid.lookupSet : {};
     var versionFieldList = fieldNames.slice();
     if (valid.ok && valid.names && valid.names["VersionLabel"] && versionFieldList.indexOf("VersionLabel") < 0) {
       versionFieldList.push("VersionLabel");
     }
     var selectWithVersion = versionFieldList.join(",");
+    var versionSelectPlain = versionFieldList.filter(function (n) { return !(lookupSet && lookupSet[n]); }).join(",");
     var accept = { "Accept": "application/json;odata=nometadata" };
     var rowMap = {};
     var allColumns = { ID: true, Title: true, FileLeafRef: true, FSObjType: true };
@@ -1904,9 +1950,10 @@
     async function fetchRestPage(selectFields, useLastId) {
       var activeSelect = selectFields.slice();
       while (activeSelect.length >= 1) {
-        var selectStr = activeSelect.join(",");
-        var url = listBaseUrl() + "/items?$select=" + encodeURIComponent(selectStr) +
+        var builtSelect = buildRestSelectExpand(activeSelect, lookupSet);
+        var url = listBaseUrl() + "/items?$select=" + encodeURIComponent(builtSelect.select.join(",")) +
           "&$orderby=ID&$top=" + PAGE_LIMIT;
+        if (builtSelect.expand.length) url += "&$expand=" + encodeURIComponent(builtSelect.expand.join(","));
         if (useLastId > 0) url += "&$filter=ID gt " + useLastId;
         var resp = await fetch(url, { credentials: "include", headers: accept });
         if (resp.ok) {
@@ -1915,7 +1962,7 @@
         if (resp.status === 400) {
           var errBody = "";
           try { errBody = await resp.text(); } catch (_) {}
-          var missing = parseMissingRestField(errBody);
+          var missing = restInternalNameFromMissing(parseMissingRestField(errBody));
           if (missing && activeSelect.indexOf(missing) >= 0) {
             activeSelect = activeSelect.filter(function (n) { return n !== missing; });
             if (activeSelect.indexOf("ID") < 0) activeSelect.unshift("ID");
@@ -1957,6 +2004,9 @@
       for (var idx = 0; idx < itemIds.length; idx++) {
         var itemId = itemIds[idx];
         var versions = await fetchAllVersionsForItem(itemId, selectWithVersion);
+        if (versions == null && versionSelectPlain && versionSelectPlain !== selectWithVersion) {
+          versions = await fetchAllVersionsForItem(itemId, versionSelectPlain);
+        }
         if (versions && versions.length > 0) {
           for (var vi = 0; vi < versions.length; vi++) {
             var row = restItemToRow(versions[vi]);
@@ -1966,7 +2016,7 @@
             for (var k in row) { if (Object.prototype.hasOwnProperty.call(row, k)) allColumns[k] = true; }
           }
         } else {
-          var currentUrl = listBaseUrl() + "/items(" + itemId + ")?$select=" + encodeURIComponent(selectWithVersion);
+          var currentUrl = appendRestSelectExpand(listBaseUrl() + "/items(" + itemId + ")", versionFieldList, lookupSet);
           var currentResp = await fetch(currentUrl, { credentials: "include", headers: accept });
           if (currentResp.ok) {
             var currentJson = await currentResp.json();
