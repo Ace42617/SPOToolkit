@@ -126,14 +126,23 @@
     window.postMessage({ __spcsv: true, type: "SPCSVExportProgress", detail: detail }, "*");
   }
 
+  function catalogIsUsable(validNames) {
+    if (!validNames || typeof validNames !== "object") return false;
+    for (var k in validNames) {
+      if (Object.prototype.hasOwnProperty.call(validNames, k)) return true;
+    }
+    return false;
+  }
+
   function filterFieldsToList(fieldNames, validNames) {
     if (!Array.isArray(fieldNames)) return ["ID"];
+    var catalogAvailable = catalogIsUsable(validNames);
     var out = [];
     var seen = {};
     for (var i = 0; i < fieldNames.length; i++) {
       var n = String(fieldNames[i] || "").trim();
       if (!n || seen[n]) continue;
-      if (n === "ID" || (validNames && validNames[n])) {
+      if (!catalogAvailable || n === "ID" || validNames[n]) {
         seen[n] = true;
         out.push(n);
       }
@@ -842,13 +851,15 @@
     if (reportNeedsPathCols) {
       fieldNames = fieldNames.slice();
       var vrPath = await getListFieldInternalNames();
-      var vnPath = (vrPath.ok && vrPath.names) ? vrPath.names : {};
-      if (fieldNames.indexOf("FileRef") < 0 && vnPath["FileRef"]) fieldNames.push("FileRef");
-      if ((params.report === "folderCount" || params.report === "pathLengths") && fieldNames.indexOf("ContentTypeId") < 0 && vnPath["ContentTypeId"]) {
-        fieldNames.push("ContentTypeId");
+      if (vrPath.ok && vrPath.names) {
+        var vnPath = vrPath.names;
+        if (fieldNames.indexOf("FileRef") < 0 && vnPath["FileRef"]) fieldNames.push("FileRef");
+        if ((params.report === "folderCount" || params.report === "pathLengths") && fieldNames.indexOf("ContentTypeId") < 0 && vnPath["ContentTypeId"]) {
+          fieldNames.push("ContentTypeId");
+        }
+        if (fieldNames.indexOf("FileDirRef") < 0 && vnPath["FileDirRef"]) fieldNames.push("FileDirRef");
+        fieldNames = filterFieldsToList(fieldNames, vnPath);
       }
-      if (fieldNames.indexOf("FileDirRef") < 0 && vnPath["FileDirRef"]) fieldNames.push("FileDirRef");
-      fieldNames = filterFieldsToList(fieldNames, vnPath);
     }
     if (!fieldNames || fieldNames.length === 0) {
       return { ok: false, error: "No columns selected" };
@@ -1116,7 +1127,7 @@
 
     var validView = await getListFieldInternalNames();
     fields = filterFieldsToList(fields, validView.ok ? validView.names : null);
-    if (fields.length <= 1) fields = filterFieldsToList(["ID", "Title"], validView.ok ? validView.names : null);
+    if (fields.length <= 1 && validView.ok) fields = filterFieldsToList(["ID", "Title"], validView.names);
 
     return { ok: true, fields: fields };
   }
