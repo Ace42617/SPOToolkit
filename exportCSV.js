@@ -777,36 +777,56 @@
     return results;
   }
 
+  async function fetchBoundaryItemId(orderby) {
+    var url = listBaseUrl() + "/items?$select=Id&$orderby=" + orderby + "&$top=1";
+    for (var attempt = 1; attempt <= 4; attempt++) {
+      try {
+        var r = await fetch(url, {
+          credentials: "include",
+          headers: { "Accept": "application/json;odata=nometadata" }
+        });
+        if (r.ok) {
+          var j = await r.json();
+          var items = j.value || j.d?.results || [];
+          if (items.length === 0) return null;
+          var id = items[0].ID || items[0].Id;
+          var n = parseInt(id, 10);
+          return isNaN(n) || n < 1 ? null : n;
+        }
+        if (r.status !== 429 && r.status !== 503 && r.status !== 504) return null;
+      } catch (_) {}
+      await sleep(Math.min(400 * Math.pow(2, attempt - 1), 4000));
+    }
+    return null;
+  }
+
   async function getMinListItemId() {
-    try {
-      var r = await fetch(listBaseUrl() + "/items?$select=Id&$orderby=Id asc&$top=1", {
-        credentials: "include",
-        headers: { "Accept": "application/json;odata=nometadata" }
-      });
-      if (!r.ok) return null;
-      var j = await r.json();
-      var items = j.value || j.d?.results || [];
-      if (items.length === 0) return null;
-      var id = items[0].ID || items[0].Id;
-      var n = parseInt(id, 10);
-      return isNaN(n) || n < 1 ? null : n;
-    } catch (_) { return null; }
+    return fetchBoundaryItemId("Id asc");
   }
 
   async function getMaxListItemId() {
-    try {
-      var r = await fetch(listBaseUrl() + "/items?$select=Id&$orderby=Id desc&$top=1", {
-        credentials: "include",
-        headers: { "Accept": "application/json;odata=nometadata" }
-      });
-      if (!r.ok) return null;
-      var j = await r.json();
-      var items = j.value || j.d?.results || [];
-      if (items.length === 0) return null;
-      var id = items[0].ID || items[0].Id;
-      var n = parseInt(id, 10);
-      return isNaN(n) || n < 1 ? null : n;
-    } catch (_) { return null; }
+    return fetchBoundaryItemId("Id desc");
+  }
+
+  var UNKNOWN_MAX_PAGE_CAP = 500000;
+
+  function resolveOwssvrMaxPages(maxId, baseStartId) {
+    if (maxId != null && maxId >= baseStartId) {
+      var spanIds = maxId - baseStartId;
+      return Math.min(UNKNOWN_MAX_PAGE_CAP, Math.ceil(spanIds / PAGE_LIMIT) + 10);
+    }
+    return UNKNOWN_MAX_PAGE_CAP;
+  }
+
+  function resolveRestMaxPages(maxId) {
+    if (maxId != null && maxId >= 1) {
+      return Math.min(UNKNOWN_MAX_PAGE_CAP, Math.ceil(maxId / PAGE_LIMIT) + 10);
+    }
+    return UNKNOWN_MAX_PAGE_CAP;
+  }
+
+  function pagingHitCapWithFullPage(pageNum, maxPages, lastPageCount) {
+    return pageNum >= maxPages && lastPageCount >= PAGE_LIMIT;
   }
 
   // Wait for page/context to be ready (avoids 403 when script runs before SharePoint is ready).
@@ -1756,15 +1776,7 @@
     var baseStartId = 1;
     if (minId != null) baseStartId = Math.floor(minId / 100) * 100;
 
-    var MAX_PAGES = 500;
-    if (maxIdResolved != null && maxIdResolved >= baseStartId) {
-      var spanIds = maxIdResolved - baseStartId;
-      MAX_PAGES = Math.min(500000, Math.ceil(spanIds / PAGE_LIMIT) + 10);
-    } else if (itemCount != null && itemCount > 0) {
-      MAX_PAGES = Math.min(MAX_PAGES, Math.ceil(itemCount / PAGE_LIMIT) + 15);
-    } else {
-      MAX_PAGES = Math.min(MAX_PAGES, 100);
-    }
+    var MAX_PAGES = resolveOwssvrMaxPages(maxIdResolved, baseStartId);
 
     var emptyStreak = 0;
     var maxEmptyStreak = fastFail ? 5 : 50;
@@ -1838,6 +1850,12 @@
       reportProgress("", { currentCount: allRows.length, totalCount: totalCount });
     }
 
+    var lastOwssvrStartId = baseStartId + (pageNum - 1) * PAGE_LIMIT;
+    if (pageNum >= MAX_PAGES && (maxIdResolved == null || lastOwssvrStartId <= maxIdResolved)) {
+      reportDone(false, "Export stopped before the last item ID range. No file was downloaded. Retry the export.");
+      return;
+    }
+
     if (allRows.length === 0) {
       return false;
     }
@@ -1896,10 +1914,7 @@
     var maxItemIdResolved = await getMaxListItemId();
     var lastId = 0;
     var pageNum = 0;
-    var MAX_PAGES = 200;
-    if (maxItemIdResolved != null && maxItemIdResolved >= 1) {
-      MAX_PAGES = Math.min(500000, Math.ceil(maxItemIdResolved / PAGE_LIMIT) + 10);
-    }
+    var MAX_PAGES = resolveRestMaxPages(maxItemIdResolved);
 
     async function fetchRestPage(selectFields, useLastId) {
       var activeSelect = selectFields.slice();
@@ -1936,6 +1951,7 @@
       var itemIds = [];
       lastId = 0;
       pageNum = 0;
+      var lastIdPageCount = 0;
       while (pageNum < MAX_PAGES) {
         pageNum++;
         var idUrl = listBaseUrl() + "/items?$select=ID&$orderby=ID&$top=" + PAGE_LIMIT;
@@ -1944,6 +1960,7 @@
         if (!idResp.ok) break;
         var idJson = await idResp.json();
         var idItems = idJson.value || idJson.d?.results || [];
+        lastIdPageCount = idItems.length;
         if (idItems.length === 0) break;
         for (var vi = 0; vi < idItems.length; vi++) {
           var o = idItems[vi];
@@ -1952,6 +1969,10 @@
         }
         lastId = parseInt(idItems[idItems.length - 1].ID || idItems[idItems.length - 1].Id, 10) || lastId;
         if (idItems.length < PAGE_LIMIT) break;
+      }
+      if (pagingHitCapWithFullPage(pageNum, MAX_PAGES, lastIdPageCount)) {
+        reportDone(false, "Export stopped before the last list item. No file was downloaded. Retry the export.");
+        return;
       }
       var rows = [];
       for (var idx = 0; idx < itemIds.length; idx++) {
@@ -2025,12 +2046,14 @@
       return;
     }
 
+    var lastRestPageCount = 0;
     while (pageNum < MAX_PAGES) {
       pageNum++;
       var pageResult = await fetchRestPage(fieldNames, lastId);
       fieldNames = pageResult.selectFields;
       var j = pageResult.json;
       var items = j.value || j.d?.results || [];
+      lastRestPageCount = items.length;
       if (items.length === 0) break;
 
       for (var i = 0; i < items.length; i++) {
@@ -2046,6 +2069,10 @@
       reportProgress("", { currentCount: Object.keys(rowMap).length, totalCount: (itemCount != null && itemCount > 0) ? itemCount : null });
       if (maxItemIdResolved != null && lastId >= maxItemIdResolved) break;
       if (items.length < PAGE_LIMIT) break;
+    }
+    if (pagingHitCapWithFullPage(pageNum, MAX_PAGES, lastRestPageCount)) {
+      reportDone(false, "Export stopped before the last list item. No file was downloaded. Retry the export.");
+      return;
     }
 
     var totalRows = Object.keys(rowMap).length;
