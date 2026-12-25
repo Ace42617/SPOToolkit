@@ -169,6 +169,7 @@
         names.push("ContentTypeId");
       }
       if (names.indexOf("FileDirRef") < 0 && validSet["FileDirRef"]) names.push("FileDirRef");
+      if (names.indexOf("FSObjType") < 0 && validSet["FSObjType"]) names.push("FSObjType");
       names = filterFieldsToList(names, validSet);
     }
     names = filterLookupFieldsForRest(names, valid.lookupSet);
@@ -923,40 +924,6 @@
     return { ok: false, status: lastStatus, detail: lastDetail, error: "Create RPC view failed: " + lastStatus };
   }
 
-  async function resolveBorrowedOwssvrViewId() {
-    var accept = { "Accept": "application/json;odata=nometadata" };
-    try {
-      var dv = await fetch(listBaseUrl() + "/DefaultView?$select=Id,Title,Scope", {
-        credentials: "include",
-        headers: accept
-      });
-      if (dv.ok) {
-        var dj = await dv.json();
-        var dvId = normalizeGuid(dj.Id || dj.id);
-        if (dvId) return { ok: true, viewId: dvId, title: dj.Title || "DefaultView" };
-      }
-    } catch (_) {}
-    var lv = await listLibraryViewsDetailed();
-    if (!lv.ok) return lv;
-    var views = lv.views || [];
-    var preferred = null;
-    var fallback = null;
-    for (var i = 0; i < views.length; i++) {
-      var v = views[i];
-      if (v.PersonalView === true) continue;
-      var vid = normalizeGuid(v.Id || v.id);
-      if (!vid) continue;
-      var title = String(v.Title || "").trim();
-      var scope = v.Scope != null ? parseInt(v.Scope, 10) : null;
-      if (!fallback) fallback = { viewId: vid, title: title };
-      if (scope === 2) preferred = { viewId: vid, title: title };
-      if (/all documents|all items|recursive/i.test(title)) preferred = { viewId: vid, title: title };
-    }
-    if (preferred) return { ok: true, viewId: preferred.viewId, title: preferred.title };
-    if (fallback) return { ok: true, viewId: fallback.viewId, title: fallback.title };
-    return { ok: false, error: "No library view available for export." };
-  }
-
   async function tryConfigureRpcView(viewId, fieldNames) {
     var sf = await setViewFieldsBatch(viewId, fieldNames);
     if (sf.ok) return { ok: true, fieldsConfigured: true };
@@ -975,7 +942,6 @@
         ok: true,
         viewId: existingRpc.id,
         ownView: true,
-        readOnlyView: false,
         fieldNames: fieldNames
       };
     }
@@ -987,7 +953,6 @@
         ok: true,
         viewId: created.viewId,
         ownView: true,
-        readOnlyView: false,
         fieldNames: fieldNames
       };
     }
@@ -999,34 +964,22 @@
         ok: true,
         viewId: created.viewId,
         ownView: true,
-        readOnlyView: false,
         fieldNames: fieldNames,
         personalView: true
       };
     }
 
-    var borrowed = await resolveBorrowedOwssvrViewId();
-    if (!borrowed.ok) {
-      return {
-        ok: false,
-        error: "RPC view unavailable: " + (created.error || "Create RPC view failed: " + (created.status || "403")),
-        detail: created.detail || ""
-      };
-    }
-
-    await tryConfigureRpcView(borrowed.viewId, fieldNames);
-    reportProgress(
-      "Using library view \"" + (borrowed.title || "default") + "\" (read-only)…",
-      { logLine: "Cannot create RPC view here — using existing library view via owssvr." }
-    );
+    // Borrowed library views are usually folder-scoped. A single owssvr fetch of
+    // DefaultView then omits nested files while the export still reports success.
     return {
-      ok: true,
-      viewId: borrowed.viewId,
-      ownView: false,
-      readOnlyView: true,
-      fieldNames: fieldNames,
-      borrowedTitle: borrowed.title
+      ok: false,
+      error: "RPC view unavailable: " + (created.error || "Create RPC view failed: " + (created.status || "403")),
+      detail: created.detail || ""
     };
+  }
+
+  function shouldFallbackLibraryExportToRest(rpcViewResult) {
+    return !rpcViewResult || rpcViewResult.ok !== true || !rpcViewResult.viewId;
   }
 
   function mergeRequiredFields(fieldNames) {
@@ -1684,62 +1637,8 @@
       "</And></Where>";
   }
 
-  async function exportViaOwssvrReadOnly(viewId, itemCount) {
-    var url = await buildOwssvrUrl(viewId);
-    var resp = await fetch(url, { credentials: "include", redirect: "follow" });
-    if (!resp.ok) {
-      if (!exportCaptureMode) {
-        if (resp.status === 404) {
-          reportDone(false, "owssvr returned 404 (view may not be supported on this site)");
-        } else {
-          reportDone(false, "owssvr.dll HTTP " + resp.status + ": " + resp.statusText);
-        }
-      }
-      return false;
-    }
-    var xmlText = await resp.text();
-    var parsed;
-    try {
-      parsed = parseOwssvrXml(xmlText);
-    } catch (e) {
-      if (!exportCaptureMode) reportDone(false, "owssvr XML parse error: " + (e.message || String(e)));
-      return false;
-    }
-    if (!parsed.rows.length) return false;
-    var rowsToExport = parsed.rows;
-    if (params.incVer === false) {
-      var byId = {};
-      function versionNum(v) {
-        var s = String(v || "0").split(".")[0];
-        return parseInt(s, 10) || 0;
-      }
-      for (var i = 0; i < parsed.rows.length; i++) {
-        var r = parsed.rows[i];
-        var id = r.ID || r.Id || "";
-        if (!id) continue;
-        var cur = byId[id];
-        var vCur = cur ? versionNum(cur._UIVersionString || cur.Version) : 0;
-        var vNew = versionNum(r._UIVersionString || r.Version);
-        if (!cur || vNew >= vCur) byId[id] = r;
-      }
-      rowsToExport = Object.keys(byId).sort(function (a, b) { return parseInt(a, 10) - parseInt(b, 10); }).map(function (id) { return byId[id]; });
-    }
-    if (!rowsToExport.length) return false;
-    if (itemCount != null && itemCount > rowsToExport.length) {
-      reportProgress("", {
-        logLine: "Read-only view returned " + rowsToExport.length + " of ~" + itemCount + " items (library view limits apply)."
-      });
-    }
-    finishOwssvrExport({ rows: rowsToExport, columns: [] });
-    return true;
-  }
-
-  async function exportViaOwssvrWithView(viewId, itemCount, retryCount, options) {
+  async function exportViaOwssvrWithView(viewId, itemCount, retryCount) {
     retryCount = retryCount || 0;
-    options = options || {};
-    if (options.readOnlyView) {
-      return exportViaOwssvrReadOnly(viewId, itemCount);
-    }
     var fastFail = !!multiListCtx;
     var allRows = [];
     var allColumns = { ID: true, Title: true, FileLeafRef: true, FSObjType: true };
@@ -3511,12 +3410,19 @@
     }
 
     var vr = await getOrCreateRpcViewForDownload();
-    if (!vr.ok) throw new Error("RPC view creation failed: " + (vr.error || "unknown"));
+    if (shouldFallbackLibraryExportToRest(vr)) {
+      reportProgress(
+        "Cannot create a recursive export view — exporting the library via REST…",
+        { logLine: "RPC view unavailable (" + ((vr && vr.error) || "unknown") + "). Falling back to REST so nested files are included." }
+      );
+      await exportViaRest(itemCount);
+      return;
+    }
     var rpcViewIdLocal = vr.viewId;
     var rpcOwnView = vr.ownView !== false;
     try {
       await sleep(multiListCtx ? 200 : 500);
-      var owssvrOk = await exportViaOwssvrWithView(rpcViewIdLocal, itemCount, 0, { readOnlyView: !!vr.readOnlyView });
+      var owssvrOk = await exportViaOwssvrWithView(rpcViewIdLocal, itemCount, 0);
       if (!owssvrOk) {
         throw new Error("No rows found.");
       }
