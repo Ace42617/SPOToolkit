@@ -155,7 +155,7 @@
     if (names.length <= 1 && validSet) {
       var fr = await getEligibleFieldNames();
       if (fr.ok && fr.fields && fr.fields.length) {
-        names = filterFieldsToList(["ID"].concat(fr.fields.slice(0, 80)), validSet);
+        names = filterFieldsToList(mergeRequiredFields(fr.fields.slice(0, 80)), validSet);
       }
     }
     if (names.length <= 1) names = ["ID"];
@@ -1880,7 +1880,7 @@
         reportDone(false, fr.error || "Failed to get list fields");
         return;
       }
-      preferred = ["ID"].concat(fr.fields || []);
+      preferred = mergeRequiredFields(fr.fields || []);
     }
     var built = await buildRestFieldNames(preferred);
     var fieldNames = built.names;
