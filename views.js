@@ -1483,6 +1483,10 @@
       showSaveStatus("No list context. Refresh context.", true);
       return;
     }
+    if (!fields || !fields.length) {
+      showSaveStatus("Column types are not loaded. Refresh View Manager before saving.", true);
+      return;
+    }
 
     const personal = document.getElementById("viewPersonal").checked;
     const rowLimit = parseInt(document.getElementById("viewRowLimit").value, 10) || 100;

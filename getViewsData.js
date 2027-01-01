@@ -91,6 +91,12 @@
     return fields;
   }
 
+  function throwIfRestFailed(response, url) {
+    if (response && response.ok) return;
+    var status = response && response.status != null ? response.status : "unknown";
+    throw new Error("HTTP " + status + " for " + url);
+  }
+
   function fetchODataAllPages(fetchImpl, startUrl, accept) {
     var acc = accept != null ? accept : ACCEPT_NOMETADATA;
     var accum = [];
@@ -98,6 +104,7 @@
       if (!url) return Promise.resolve(accum);
       return fetchImpl(url, { credentials: "include", headers: { Accept: acc } })
         .then(function (r) {
+          throwIfRestFailed(r, url);
           return r.json();
         })
         .then(function (j) {
@@ -113,6 +120,7 @@
   function fetchJson(fetchImpl, url, accept) {
     var acc = accept != null ? accept : ACCEPT_NOMETADATA;
     return fetchImpl(url, { credentials: "include", headers: { Accept: acc } }).then(function (r) {
+      throwIfRestFailed(r, url);
       return r.json();
     });
   }
